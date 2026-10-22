@@ -549,11 +549,34 @@ static bool launch_pipeline(SpiceGstDecoder *decoder)
     return true;
 }
 
+/* appsrc/hw_decoder/vpp/capsfilter/appsink are linked directly, so without a
+ * thread boundary between them they'd all run on a single streaming thread:
+ * decode of frame N+1 could not start until postproc of frame N finished.
+ * A tiny (1 buffer) leaky queue gives each side its own thread so the
+ * decode and postproc HW engines can genuinely overlap, without letting the
+ * queue itself grow into a source of backlog/latency.
+ */
+static GstElement *make_pipelining_queue(void)
+{
+    GstElement *queue = gst_element_factory_make("queue", NULL);
+    if (queue) {
+        g_object_set(queue,
+                     "max-size-buffers", 1,
+                     "max-size-bytes", (guint) 0,
+                     "max-size-time", (guint64) 0,
+                     NULL);
+        /* downstream: drop the oldest buffer when full */
+        gst_util_set_object_arg(G_OBJECT(queue), "leaky", "downstream");
+    }
+    return queue;
+}
+
 static bool try_intel_hw_pipeline(SpiceGstDecoder *decoder)
 {
     g_autoptr(GstElement) pipeline = NULL, src = NULL, sink = NULL;
     g_autoptr(GstElement) parser = NULL, hw_decoder = NULL, vpp = NULL;
     g_autoptr(GstElement) capsfilter = NULL;
+    g_autoptr(GstElement) dec_queue = NULL, vpp_queue = NULL;
     g_autoptr(GstCaps) src_caps = NULL, sink_caps = NULL;
     int codec_type = decoder->base.codec_type;
     const gchar *dec_name = gst_opts[codec_type].name;
@@ -603,6 +626,12 @@ static bool try_intel_hw_pipeline(SpiceGstDecoder *decoder)
         spice_warning("error upon creation of 'vpp' element");
         goto err;
     }
+    dec_queue = make_pipelining_queue();
+    vpp_queue = make_pipelining_queue();
+    if (!dec_queue || !vpp_queue) {
+        spice_warning("error upon creation of 'queue' element");
+        goto err;
+    }
     pipeline = gst_pipeline_new(NULL);
     if (!pipeline) {
         spice_warning("error upon creation of 'pipeline' element");
@@ -645,21 +674,21 @@ static bool try_intel_hw_pipeline(SpiceGstDecoder *decoder)
     gboolean linked;
 
     if (use_parser) {
-        gst_bin_add_many(GST_BIN(pipeline), src, parser, hw_decoder,
-                         vpp, capsfilter, sink, NULL);
-        linked = gst_element_link_many(src, parser, hw_decoder, vpp,
-                                       capsfilter, sink, NULL);
+        gst_bin_add_many(GST_BIN(pipeline), src, parser, hw_decoder, dec_queue,
+                         vpp, vpp_queue, capsfilter, sink, NULL);
+        linked = gst_element_link_many(src, parser, hw_decoder, dec_queue, vpp,
+                                       vpp_queue, capsfilter, sink, NULL);
     } else {
-        gst_bin_add_many(GST_BIN(pipeline), src, hw_decoder,
-                         vpp, capsfilter, sink, NULL);
-        linked = gst_element_link_many(src, hw_decoder, vpp, capsfilter,
-                                       sink, NULL);
+        gst_bin_add_many(GST_BIN(pipeline), src, hw_decoder, dec_queue,
+                         vpp, vpp_queue, capsfilter, sink, NULL);
+        linked = gst_element_link_many(src, hw_decoder, dec_queue, vpp, vpp_queue,
+                                       capsfilter, sink, NULL);
     }
 
     /* The pipeline owns the elements now. This must happen after linking,
      * which needs the pointers.
      */
-    src = parser = hw_decoder = vpp = capsfilter = sink = NULL;
+    src = parser = hw_decoder = dec_queue = vpp = vpp_queue = capsfilter = sink = NULL;
     if (!linked) {
         spice_warning("error linking elements");
         goto err;
