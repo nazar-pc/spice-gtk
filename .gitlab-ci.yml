@@ -36,7 +36,7 @@ fedora:
 
   before_script:
     - dnf install -y $DEPS_COMMON $DEPS_FEDORA
-    - git clone ${CI_REPOSITORY_URL/spice-gtk/spice-protocol}
+    - git clone --depth 1 https://gitlab.freedesktop.org/spice/spice-protocol.git
     - meson setup --buildtype=release spice-protocol build-spice-protocol --prefix=/usr --werror
     - ninja -C build-spice-protocol install
 
@@ -65,7 +65,7 @@ windows:
 
   before_script:
     - dnf install -y $DEPS_COMMON $DEPS_MINGW
-    - git clone ${CI_REPOSITORY_URL/spice-gtk/spice-protocol}
+    - git clone --depth 1 https://gitlab.freedesktop.org/spice/spice-protocol.git
     - mkdir spice-protocol/build-spice-protocol && cd spice-protocol/build-spice-protocol
     - mingw64-meson --buildtype=release --prefix=/usr --werror
     - ninja install
