@@ -1,11 +1,14 @@
 tests_sources = [
   'util.c',
-  'channel-link.c',
   'coroutine.c',
   'session.c',
   'uri.c',
   'file-transfer.c',
 ]
+
+if host_machine.system() != 'windows'
+  tests_sources += 'channel-link.c'
+endif
 
 if spice_gtk_has_phodav
   tests_sources += 'pipe.c'
