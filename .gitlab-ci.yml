@@ -68,10 +68,19 @@ fedora:
     - meson test -C build-feat-disabled --print-errorlogs
 
 windows:
+  variables:
+    # run the cross-built test binaries through wine
+    LANG: en_US.UTF-8
+    DISPLAY: ""
+    WINEPATH: /usr/x86_64-w64-mingw32/sys-root/mingw/bin
+
   artifacts:
     paths:
       - build-win64/meson-logs/*.txt
       - spice-protocol/build-spice-protocol/meson-logs/*.txt
+    reports:
+      junit:
+        - build-win64/meson-logs/testlog.junit.xml
     when: always
     expire_in: 1 week
 
@@ -85,6 +94,11 @@ windows:
   script:
     - cd $CI_PROJECT_DIR
     - mkdir build-win64 && cd build-win64
-    - mingw64-meson --buildtype=release -Dgtk_doc=disabled --werror
+    # let meson run the cross-built test binaries through wine
+    - printf "[binaries]\nexe_wrapper = 'wine'\n" > wine.meson
+    - mingw64-meson --buildtype=release -Dgtk_doc=disabled --werror --cross-file wine.meson
     - ninja install
-    - (cd tests && LANG=en_US.UTF-8 DISPLAY= WINEPATH=/usr/x86_64-w64-mingw32/sys-root/mingw/bin wine test-coroutine.exe)
+    # test-session and test-cd-emu bail out on "gl-scanout is only available
+    # on Unix" and test-file-transfer cannot remove its temporary file under
+    # wine, so run the tests that pass and do not hide those failures here.
+    - meson test --print-errorlogs test-coroutine test-util test-uri
