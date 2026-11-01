@@ -21,7 +21,8 @@ variables:
   DEPS_FEDORA: zlib-devel openssl-devel gtk3-devel
                gobject-introspection-devel cyrus-sasl-devel
                wayland-protocols-devel libjpeg-turbo-devel
-               libacl-devel gstreamer1-devel gstreamer1-plugins-base-devel
+               libacl-devel libcap-ng-devel libva-devel
+               gstreamer1-devel gstreamer1-plugins-base-devel
                polkit-devel vala lz4-devel opus-devel pixman-devel
                libcacard-devel libphodav-devel usbutils
                usbredir-devel libusbx-devel libsoup3-devel json-glib-devel
@@ -66,6 +67,12 @@ fedora:
     - meson setup --buildtype=release build-feat-disabled -Dauto_features=disabled --werror
     - ninja -C build-feat-disabled
     - meson test -C build-feat-disabled --print-errorlogs
+
+    # assert that every optional dependency is available, so features are not
+    # silently compiled out (this is how libva and libcap-ng went untested)
+    - meson setup --buildtype=release build-all-features -Dauto_features=enabled --werror
+    - ninja -C build-all-features
+    - meson test -C build-all-features --print-errorlogs
 
 windows:
   variables:
