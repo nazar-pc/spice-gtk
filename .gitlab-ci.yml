@@ -35,6 +35,10 @@ variables:
 
   GIT_SUBMODULE_STRATEGY: recursive
 
+  # full history and tags, otherwise git describe (git-version-gen) fails
+  # in a shallow clone and the project version becomes "UNKNOWN"
+  GIT_DEPTH: "0"
+
 fedora:
   artifacts:
     paths:
