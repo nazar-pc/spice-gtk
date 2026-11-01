@@ -11,7 +11,7 @@ workflow:
 default:
   interruptible: true
 
-image: fedora:latest
+image: fedora:44
 
 variables:
   DEPS_COMMON: git make python3 redhat-rpm-config python3-pyparsing meson
