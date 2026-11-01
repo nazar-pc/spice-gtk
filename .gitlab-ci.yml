@@ -14,8 +14,8 @@ default:
 image: fedora:44
 
 variables:
-  DEPS_COMMON: git make python3 redhat-rpm-config python3-pyparsing meson
-               ninja-build glib2-devel gettext gettext-devel gcc
+  DEPS_COMMON: git python3 redhat-rpm-config python3-pyparsing meson
+               ninja-build glib2-devel gettext-devel gcc
                gi-docgen
 
   DEPS_FEDORA: zlib-devel openssl-devel gtk3-devel
@@ -26,7 +26,6 @@ variables:
                polkit-devel vala lz4-devel opus-devel pixman-devel
                libcacard-devel libphodav-devel usbutils
                usbredir-devel libusbx-devel libsoup3-devel json-glib-devel
-               bzip2
 
   DEPS_MINGW: mingw64-gcc mingw64-pkg-config mingw64-pixman mingw64-openssl
               mingw64-gtk3 mingw64-json-glib mingw64-opus
