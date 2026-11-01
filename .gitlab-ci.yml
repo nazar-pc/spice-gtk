@@ -7,23 +7,22 @@ image: fedora:latest
 
 variables:
   DEPS_COMMON: git make python3 redhat-rpm-config python3-pyparsing meson
-               ninja-build gtk-doc glib2-devel gettext gettext-devel gcc
+               ninja-build glib2-devel gettext gettext-devel gcc
                gi-docgen
 
-  DEPS_FEDORA: zlib-devel openssl-devel intltool gtk3-devel
+  DEPS_FEDORA: zlib-devel openssl-devel gtk3-devel
                gobject-introspection-devel cyrus-sasl-devel
-               wayland-protocols-devel
-               pulseaudio-libs-devel libjpeg-turbo-devel
+               wayland-protocols-devel libjpeg-turbo-devel
                libacl-devel gstreamer1-devel gstreamer1-plugins-base-devel
                polkit-devel vala lz4-devel opus-devel pixman-devel
                libcacard-devel libphodav-devel usbutils
-               usbredir-devel libusbx-devel libsoup-devel json-glib-devel
+               usbredir-devel libusbx-devel libsoup3-devel json-glib-devel
                bzip2
 
   DEPS_MINGW: mingw64-gcc mingw64-pkg-config mingw64-pixman mingw64-openssl
               mingw64-gtk3 mingw64-json-glib mingw64-opus
               mingw64-gstreamer1-plugins-base mingw64-gstreamer1-plugins-good
-              mingw64-usbredir mingw32-usbredir
+              mingw64-usbredir
               wine
 
   GIT_SUBMODULE_STRATEGY: recursive
