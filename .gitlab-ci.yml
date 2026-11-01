@@ -53,7 +53,7 @@ fedora:
   before_script:
     - dnf install -y $DEPS_COMMON $DEPS_FEDORA
     - git clone --depth 1 https://gitlab.freedesktop.org/spice/spice-protocol.git
-    - meson setup --buildtype=release spice-protocol build-spice-protocol --prefix=/usr --werror
+    - meson setup --buildtype=release spice-protocol build-spice-protocol --prefix=/usr
     - ninja -C build-spice-protocol install
 
   script:
@@ -94,7 +94,7 @@ windows:
     - dnf install -y $DEPS_COMMON $DEPS_MINGW
     - git clone --depth 1 https://gitlab.freedesktop.org/spice/spice-protocol.git
     - mkdir spice-protocol/build-spice-protocol && cd spice-protocol/build-spice-protocol
-    - mingw64-meson --buildtype=release --werror
+    - mingw64-meson --buildtype=release
     - ninja install
 
   script:
