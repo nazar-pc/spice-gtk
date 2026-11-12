@@ -1,6 +1,8 @@
 /*
  * SPDX-License-Identifier: LGPL-2.1-or-later
  */
+#include <sys/socket.h>
+
 #include <spice-client.h>
 
 #include "spice-channel-priv.h"
@@ -8,10 +10,16 @@
 
 typedef struct {
     GMainLoop *loop;
-    GSocketConnection *connection;
     guint8 bytes[50];
     gsize size;
 } LinkTest;
+
+static unsigned gobjects_allocated = 0;
+static void decrement_allocated(gpointer data G_GNUC_UNUSED, GObject *old_gobject G_GNUC_UNUSED)
+{
+    g_assert_cmpint(gobjects_allocated, !=, 0);
+    gobjects_allocated--;
+}
 
 static void link_read(GObject *source, GAsyncResult *result, gpointer data)
 {
@@ -24,18 +32,6 @@ static void link_read(GObject *source, GAsyncResult *result, gpointer data)
     g_assert_no_error(error);
     g_assert_cmpuint(size, ==, test->size);
     g_main_loop_quit(test->loop);
-}
-
-static gboolean link_incoming(GSocketService *service, GSocketConnection *connection,
-                              GObject *source, gpointer data)
-{
-    LinkTest *test = data;
-
-    test->connection = g_object_ref(connection);
-    g_input_stream_read_all_async(g_io_stream_get_input_stream(G_IO_STREAM(connection)),
-                                 test->bytes, test->size, G_PRIORITY_DEFAULT, NULL,
-                                 link_read, test);
-    return TRUE;
 }
 
 static gboolean link_timeout(gpointer data)
@@ -58,22 +54,26 @@ static void test_channel_link(gconstpointer data)
     };
     LinkTest test = { .size = 34 };
     g_autoptr(SpiceSession) session = spice_session_new();
-    g_autoptr(GSocketService) service = g_socket_service_new();
-    g_autoptr(GSocketAddress) address = g_inet_socket_address_new_from_string("127.0.0.1", 0);
-    g_autoptr(GSocketAddress) effective = NULL;
-    g_autofree gchar *port = NULL;
+    g_autoptr(GSocket) peer = NULL;
+    g_autoptr(GSocketConnection) connection = NULL;
     GError *error = NULL;
     SpiceChannel *channel;
     guint timeout;
+    int fds[2];
 
-    g_assert_true(g_socket_listener_add_address(G_SOCKET_LISTENER(service), address,
-                                               G_SOCKET_TYPE_STREAM, G_SOCKET_PROTOCOL_TCP,
-                                               NULL, &effective, &error));
+    /* The channel writes to one end of a local socket pair and the test
+     * reads the other end, so no listener or network is involved. */
+    g_assert_cmpint(socketpair(AF_UNIX, SOCK_STREAM, 0, fds), ==, 0);
+    peer = g_socket_new_from_fd(fds[1], &error);
     g_assert_no_error(error);
-    port = g_strdup_printf("%u", g_inet_socket_address_get_port(G_INET_SOCKET_ADDRESS(effective)));
-    g_object_set(session, "host", "127.0.0.1", "port", port, NULL);
+    connection = g_socket_connection_factory_create_connection(peer);
+
+    g_object_weak_ref(G_OBJECT(session), decrement_allocated, NULL);
+    g_object_set(session, "client-sockets", TRUE, NULL);
     spice_session_set_connection_id(session, 0x12345678);
     channel = spice_channel_new(session, SPICE_CHANNEL_INPUTS, 7);
+    g_object_weak_ref(G_OBJECT(channel), decrement_allocated, NULL);
+    gobjects_allocated = 2;
 
     g_array_set_size(channel->priv->common_caps, 0);
     g_array_set_size(channel->priv->caps, 0);
@@ -95,22 +95,25 @@ static void test_channel_link(gconstpointer data)
      * two bytes past a uint32_t boundary. Exercise the actual socket writer. */
     g_assert_cmpuint(sizeof(SpiceLinkHeader) + sizeof(SpiceLinkMess), ==, 34);
     test.loop = g_main_loop_new(NULL, FALSE);
-    g_signal_connect(service, "incoming", G_CALLBACK(link_incoming), &test);
+    g_input_stream_read_all_async(g_io_stream_get_input_stream(G_IO_STREAM(connection)),
+                                 test.bytes, test.size, G_PRIORITY_DEFAULT, NULL,
+                                 link_read, &test);
     timeout = g_timeout_add_seconds(10, link_timeout, NULL);
-    g_assert_true(spice_channel_connect(channel));
+    g_assert_true(spice_channel_open_fd(channel, fds[0]));
     g_main_loop_run(test.loop);
     g_source_remove(timeout);
     g_assert_cmpmem(test.bytes, test.size, expected, test.size);
 
-    /* This peer only captures the request; it does not send a link reply. */
+    /* This peer only captures the request; it does not send a link reply.
+     * The session owns the channel, so disconnecting the session releases
+     * it, and both objects must be finalized once the main loop is idle. */
     g_test_expect_message("GSpice", G_LOG_LEVEL_WARNING, "incomplete link header (0/16)");
     spice_session_disconnect(session);
+    g_clear_object(&session);
     while (g_main_context_iteration(NULL, FALSE))
         ;
     g_test_assert_expected_messages();
-    g_socket_service_stop(service);
-    g_socket_listener_close(G_SOCKET_LISTENER(service));
-    g_clear_object(&test.connection);
+    g_assert_cmpint(gobjects_allocated, ==, 0);
     g_main_loop_unref(test.loop);
 }
 

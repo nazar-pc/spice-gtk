@@ -73,6 +73,28 @@ fedora:
     - ninja -C build-all-features
     - meson test -C build-all-features --print-errorlogs
 
+fedora-sanitize:
+  artifacts:
+    paths:
+      - build-*/meson-logs/*.txt
+    when: always
+    expire_in: 1 week
+
+  before_script:
+    - dnf install -y $DEPS_COMMON $DEPS_FEDORA libubsan
+    - git clone ${CI_REPOSITORY_URL/spice-gtk/spice-protocol}
+    - meson setup --buildtype=release spice-protocol build-spice-protocol --prefix=/usr --werror
+    - ninja -C build-spice-protocol install
+
+  script:
+    # UBSan recovers from alignment errors by default, make them fatal
+    - >
+      CFLAGS='-fsanitize=alignment -fno-sanitize-recover=alignment'
+      LDFLAGS='-fsanitize=alignment'
+      meson setup --buildtype=release build-sanitize --werror
+    - ninja -C build-sanitize
+    - ninja -C build-sanitize test
+
 windows:
   variables:
     # run the cross-built test binaries through wine
