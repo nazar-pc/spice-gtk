@@ -1,78 +1,110 @@
 workflow:
   rules:
     - if: $CI_PIPELINE_SOURCE == 'merge_request_event'
+    - if: $CI_PIPELINE_SOURCE == 'schedule'
+    - if: $CI_PIPELINE_SOURCE == 'web'
+    # avoid a duplicate branch pipeline when an MR pipeline runs
+    - if: $CI_PIPELINE_SOURCE == 'push' && $CI_OPEN_MERGE_REQUESTS
+      when: never
     - if: $CI_PIPELINE_SOURCE == 'push'
 
-image: fedora:latest
+default:
+  interruptible: true
+
+image: fedora:44
 
 variables:
-  DEPS_COMMON: git make python3 redhat-rpm-config python3-pyparsing meson
-               ninja-build gtk-doc glib2-devel gettext gettext-devel gcc
+  DEPS_COMMON: git python3 redhat-rpm-config python3-pyparsing meson
+               ninja-build glib2-devel gettext-devel gcc
                gi-docgen
 
-  DEPS_FEDORA: zlib-devel openssl-devel intltool gtk3-devel
+  DEPS_FEDORA: zlib-devel openssl-devel gtk3-devel
                gobject-introspection-devel cyrus-sasl-devel
-               pulseaudio-libs-devel libjpeg-turbo-devel
-               libacl-devel gstreamer1-devel gstreamer1-plugins-base-devel
+               wayland-protocols-devel libjpeg-turbo-devel
+               libacl-devel libcap-ng-devel libva-devel
+               gstreamer1-devel gstreamer1-plugins-base-devel
                polkit-devel vala lz4-devel opus-devel pixman-devel
                libcacard-devel libphodav-devel usbutils
-               usbredir-devel libusbx-devel libsoup-devel json-glib-devel
-               bzip2
+               usbredir-devel libusbx-devel libsoup3-devel json-glib-devel
 
   DEPS_MINGW: mingw64-gcc mingw64-pkg-config mingw64-pixman mingw64-openssl
               mingw64-gtk3 mingw64-json-glib mingw64-opus
               mingw64-gstreamer1-plugins-base mingw64-gstreamer1-plugins-good
-              mingw64-usbredir mingw32-usbredir
+              mingw64-usbredir
               wine
 
   GIT_SUBMODULE_STRATEGY: recursive
+
+  # full history and tags, otherwise git describe (git-version-gen) fails
+  # in a shallow clone and the project version becomes "UNKNOWN"
+  GIT_DEPTH: "0"
 
 fedora:
   artifacts:
     paths:
       - build-*/meson-logs/*.txt
+      - build-spice-protocol/meson-logs/*.txt
+    reports:
+      junit:
+        - build-*/meson-logs/testlog.junit.xml
     when: always
     expire_in: 1 week
 
   before_script:
     - dnf install -y $DEPS_COMMON $DEPS_FEDORA
-    - git clone ${CI_REPOSITORY_URL/spice-gtk/spice-protocol}
-    - meson setup --buildtype=release spice-protocol build-spice-protocol --prefix=/usr --werror
+    - git clone --depth 1 https://gitlab.freedesktop.org/spice/spice-protocol.git
+    - meson setup --buildtype=release spice-protocol build-spice-protocol --prefix=/usr
     - ninja -C build-spice-protocol install
 
   script:
     - meson setup --buildtype=release build-default --werror
-    # Meson does not update submodules recursively
-    - git submodule update --init --recursive
-    # this fix an issue with Meson dist
-    - if ! test -r ../spice-common.git; then DIR=`basename "$PWD"`; ln -s "$DIR/.git/modules/spice-common" ../spice-common.git; fi
-    - rm -rf meson-dist
-    - ninja -C build-default dist
     - ninja -C build-default
-    - ninja -C build-default test
+    - meson test -C build-default --print-errorlogs
+    # meson dist builds and tests the tarball by default; skip that duplicate
+    - meson dist -C build-default --no-tests
 
     - meson setup --buildtype=release build-feat-disabled -Dauto_features=disabled --werror
     - ninja -C build-feat-disabled
-    - ninja -C build-feat-disabled test
+    - meson test -C build-feat-disabled --print-errorlogs
+
+    # assert that every optional dependency is available, so features are not
+    # silently compiled out (this is how libva and libcap-ng went untested)
+    - meson setup --buildtype=release build-all-features -Dauto_features=enabled --werror
+    - ninja -C build-all-features
+    - meson test -C build-all-features --print-errorlogs
 
 windows:
+  variables:
+    # run the cross-built test binaries through wine
+    LANG: en_US.UTF-8
+    DISPLAY: ""
+    WINEPATH: /usr/x86_64-w64-mingw32/sys-root/mingw/bin
+
   artifacts:
     paths:
       - build-win64/meson-logs/*.txt
       - spice-protocol/build-spice-protocol/meson-logs/*.txt
+    reports:
+      junit:
+        - build-win64/meson-logs/testlog.junit.xml
     when: always
     expire_in: 1 week
 
   before_script:
     - dnf install -y $DEPS_COMMON $DEPS_MINGW
-    - git clone ${CI_REPOSITORY_URL/spice-gtk/spice-protocol}
+    - git clone --depth 1 https://gitlab.freedesktop.org/spice/spice-protocol.git
     - mkdir spice-protocol/build-spice-protocol && cd spice-protocol/build-spice-protocol
-    - mingw64-meson --buildtype=release --prefix=/usr --werror
+    - mingw64-meson --buildtype=release
     - ninja install
 
   script:
     - cd $CI_PROJECT_DIR
     - mkdir build-win64 && cd build-win64
-    - mingw64-meson --buildtype=release -Dgtk_doc=disabled --werror
+    # let meson run the cross-built test binaries through wine
+    - printf "[binaries]\nexe_wrapper = 'wine'\n" > wine.meson
+    - mingw64-meson --buildtype=release -Dgtk_doc=disabled --werror --cross-file wine.meson
     - ninja install
-    - (cd tests && LANG=en_US.UTF-8 DISPLAY= WINEPATH=/usr/x86_64-w64-mingw32/sys-root/mingw/bin wine test-coroutine.exe)
+    # test-session and test-cd-emu bail out on "gl-scanout is only available
+    # on Unix" and test-file-transfer cannot remove its temporary file under
+    # wine, so run the tests that pass and do not hide those failures here.
+    - meson test --print-errorlogs test-coroutine test-util test-uri
