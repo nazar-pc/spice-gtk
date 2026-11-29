@@ -41,3 +41,9 @@ foreach src : tests_sources
     test(name, exe)
   endif
 endforeach
+
+if spice_gtk_has_gtk
+  test('test-widget',
+       executable('test-widget', 'widget.c',
+                  dependencies : spice_client_gtk_dep))
+endif
