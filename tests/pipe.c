@@ -105,8 +105,10 @@ test_pipe_writeblock(Fixture *f, gconstpointer user_data G_GNUC_UNUSED)
     GError *error = NULL;
     gssize size;
 
-    size = g_output_stream_write(f->op1, "", 1,
-                                 f->cancellable, &error);
+    /* blocking writes are queued, only non-blocking writes wait for the
+     * reader */
+    size = g_pollable_output_stream_write_nonblocking(G_POLLABLE_OUTPUT_STREAM(f->op1),
+                                                      "", 1, f->cancellable, &error);
 
     g_assert_cmpint(size, ==, -1);
     g_assert_error(error, G_IO_ERROR, G_IO_ERROR_WOULD_BLOCK);
@@ -197,7 +199,134 @@ test_pipe_write8read16(Fixture *f, gconstpointer user_data)
     g_main_loop_run (f->loop);
 
     /* check next read would block */
-    test_pipe_writeblock(f, user_data);
+    test_pipe_readblock(f, user_data);
+}
+
+static void
+test_pipe_trailer_after_close(Fixture *f, gconstpointer user_data G_GNUC_UNUSED)
+{
+    GError *error = NULL;
+    gssize size;
+
+    /* libsoup closes a chunked body with blocking writes of the last
+     * chunk and the empty trailer: they must not block, and must survive
+     * closing the writer */
+    size = g_output_stream_write(f->op1, "0\r\n", 3, f->cancellable, &error);
+    g_assert_cmpint(size, ==, 3);
+    g_assert_no_error(error);
+
+    size = g_output_stream_write(f->op1, "\r\n", 2, f->cancellable, &error);
+    g_assert_cmpint(size, ==, 2);
+    g_assert_no_error(error);
+
+    g_output_stream_close(f->op1, f->cancellable, &error);
+    g_assert_no_error(error);
+
+    /* the queued trailer is drained before EOF is reported */
+    size = g_input_stream_read(f->ip2, f->buf, sizeof(f->buf),
+                               f->cancellable, &error);
+    g_assert_cmpint(size, ==, 5);
+    g_assert_no_error(error);
+    g_assert_cmpmem(f->buf, size, "0\r\n\r\n", 5);
+
+    size = g_input_stream_read(f->ip2, f->buf, sizeof(f->buf),
+                               f->cancellable, &error);
+    g_assert_cmpint(size, ==, 0);
+    g_assert_no_error(error);
+}
+
+static void
+read_until_eof_cb(GObject *source, GAsyncResult *result, gpointer user_data)
+{
+    Fixture *f = user_data;
+    GError *error = NULL;
+    gssize nbytes;
+
+    nbytes = g_input_stream_read_finish(G_INPUT_STREAM(source), result, &error);
+    g_assert_no_error(error);
+
+    if (nbytes == 0) {
+        g_main_loop_quit(f->loop);
+        return;
+    }
+
+    g_assert_cmpint(f->total_read + nbytes, <=, f->data_len);
+    g_assert_cmpmem(f->buf, nbytes, f->data + f->total_read, nbytes);
+    f->total_read += nbytes;
+
+    g_input_stream_read_async(f->ip2, f->buf, sizeof(f->buf), G_PRIORITY_DEFAULT,
+                              f->cancellable, read_until_eof_cb, f);
+}
+
+static gpointer
+close_with_trailer_thread(gpointer data)
+{
+    Fixture *f = data;
+    GError *error = NULL;
+    gssize size;
+
+    size = g_output_stream_write(f->op1, "0\r\n", 3, NULL, &error);
+    g_assert_cmpint(size, ==, 3);
+    g_assert_no_error(error);
+
+    size = g_output_stream_write(f->op1, "\r\n", 2, NULL, &error);
+    g_assert_cmpint(size, ==, 2);
+    g_assert_no_error(error);
+
+    g_output_stream_close(f->op1, NULL, &error);
+    g_assert_no_error(error);
+
+    return NULL;
+}
+
+/* libsoup closes a chunked body asynchronously, which runs its close_fn
+ * (and so the blocking trailer writes) on a GTask thread, while the reader
+ * waits on the main loop */
+static void
+test_pipe_trailer_from_thread(Fixture *f, gconstpointer user_data G_GNUC_UNUSED)
+{
+    GThread *thread;
+
+    f->data = g_strdup("0\r\n\r\n");
+    f->data_len = 5;
+    f->total_read = 0;
+
+    g_input_stream_read_async(f->ip2, f->buf, sizeof(f->buf), G_PRIORITY_DEFAULT,
+                              f->cancellable, read_until_eof_cb, f);
+    thread = g_thread_new("pipe-trailer", close_with_trailer_thread, f);
+    g_main_loop_run(f->loop);
+    g_thread_join(thread);
+
+    g_assert_cmpint(f->total_read, ==, f->data_len);
+}
+
+/* the connection may be torn down (and the output freed) before the
+ * reader drained the end of the body: it must still be readable */
+static void
+test_pipe_trailer_after_output_gone(Fixture *f, gconstpointer user_data G_GNUC_UNUSED)
+{
+    GError *error = NULL;
+    gssize size;
+
+    size = g_output_stream_write(f->op1, "0\r\n", 3, f->cancellable, &error);
+    g_assert_cmpint(size, ==, 3);
+    g_assert_no_error(error);
+    size = g_output_stream_write(f->op1, "\r\n", 2, f->cancellable, &error);
+    g_assert_cmpint(size, ==, 2);
+    g_assert_no_error(error);
+
+    g_clear_object(&f->p1);
+
+    size = g_input_stream_read(f->ip2, f->buf, sizeof(f->buf),
+                               f->cancellable, &error);
+    g_assert_cmpint(size, ==, 5);
+    g_assert_no_error(error);
+    g_assert_cmpmem(f->buf, size, "0\r\n\r\n", 5);
+
+    size = g_input_stream_read(f->ip2, f->buf, sizeof(f->buf),
+                               f->cancellable, &error);
+    g_assert_cmpint(size, ==, 0);
+    g_assert_no_error(error);
 }
 
 static void
@@ -335,6 +464,56 @@ test_pipe_writecancel(Fixture *f, gconstpointer user_data G_GNUC_UNUSED)
     g_cancellable_cancel(f->cancellable);
 
     g_main_loop_run (f->loop);
+}
+
+static void
+test_pipe_writecancel_release(Fixture *f, gconstpointer user_data)
+{
+    gchar *buf = g_strdup("abcd");
+
+    g_output_stream_write_async(f->op1, buf, 4, G_PRIORITY_DEFAULT,
+                                f->cancellable, writecancel_cb, f->loop);
+    g_cancellable_cancel(f->cancellable);
+    g_main_loop_run (f->loop);
+
+    /* the cancelled write buffer may be freed, the reader must not see it */
+    g_free(buf);
+    test_pipe_readblock(f, user_data);
+
+    /* and the next write, with another buffer, goes through */
+    g_output_stream_write_async(f->op1, "xy", 2, G_PRIORITY_DEFAULT,
+                                NULL, write_cb, f->loop);
+    g_input_stream_read_async(f->ip2, f->buf, sizeof(f->buf), G_PRIORITY_DEFAULT,
+                              NULL, read_cb, GINT_TO_POINTER(2));
+    g_main_loop_run (f->loop);
+    g_assert_cmpmem(f->buf, 2, "xy", 2);
+}
+
+static void
+test_pipe_writecancel_after_read(Fixture *f, gconstpointer user_data G_GNUC_UNUSED)
+{
+    GError *error = NULL;
+    gssize size;
+
+    g_output_stream_write_async(f->op1, "abcd", 4, G_PRIORITY_DEFAULT,
+                                f->cancellable, writecancel_cb, f->loop);
+
+    size = g_input_stream_read(f->ip2, f->buf, sizeof(f->buf),
+                               f->cancellable, &error);
+    g_assert_cmpint(size, ==, 4);
+    g_assert_no_error(error);
+
+    /* GIO reports the cancellation, although the data was read */
+    g_cancellable_cancel(f->cancellable);
+    g_main_loop_run (f->loop);
+
+    /* the next write must not complete with the cancelled one's count */
+    g_output_stream_write_async(f->op1, "xy", 2, G_PRIORITY_DEFAULT,
+                                NULL, write_cb, f->loop);
+    g_input_stream_read_async(f->ip2, f->buf, sizeof(f->buf), G_PRIORITY_DEFAULT,
+                              NULL, read_cb, GINT_TO_POINTER(2));
+    g_main_loop_run (f->loop);
+    g_assert_cmpmem(f->buf, 2, "xy", 2);
 }
 
 static gchar *
@@ -569,6 +748,18 @@ int main(int argc, char* argv[])
                fixture_set_up, test_pipe_write8read16,
                fixture_tear_down);
 
+    g_test_add("/pipe/trailer-after-close", Fixture, NULL,
+               fixture_set_up, test_pipe_trailer_after_close,
+               fixture_tear_down);
+
+    g_test_add("/pipe/trailer-from-thread", Fixture, NULL,
+               fixture_set_up, test_pipe_trailer_from_thread,
+               fixture_tear_down);
+
+    g_test_add("/pipe/trailer-after-output-gone", Fixture, NULL,
+               fixture_set_up, test_pipe_trailer_after_output_gone,
+               fixture_tear_down);
+
     g_test_add("/pipe/write-all64-read-chunks16", Fixture, NULL,
                fixture_set_up, test_pipe_write_all_64_read_chunks_16,
                fixture_tear_down);
@@ -603,6 +794,14 @@ int main(int argc, char* argv[])
 
     g_test_add("/pipe/writecancel", Fixture, NULL,
                fixture_set_up, test_pipe_writecancel,
+               fixture_tear_down);
+
+    g_test_add("/pipe/writecancel-release", Fixture, NULL,
+               fixture_set_up, test_pipe_writecancel_release,
+               fixture_tear_down);
+
+    g_test_add("/pipe/writecancel-after-read", Fixture, NULL,
+               fixture_set_up, test_pipe_writecancel_after_read,
                fixture_tear_down);
 
     return g_test_run();
