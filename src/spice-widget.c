@@ -676,7 +676,8 @@ drawing_area_realize(GtkWidget *area, gpointer user_data)
 #if defined(GDK_WINDOWING_X11) && defined(HAVE_EGL)
     SpiceDisplay *display = SPICE_DISPLAY(user_data);
 
-    if (GDK_IS_X11_DISPLAY(gdk_display_get_default()) &&
+    if (display->priv->display != NULL &&
+        GDK_IS_X11_DISPLAY(gdk_display_get_default()) &&
         spice_display_channel_get_gl_scanout2(display->priv->display) != NULL) {
         spice_display_widget_gl_scanout(display);
     }
