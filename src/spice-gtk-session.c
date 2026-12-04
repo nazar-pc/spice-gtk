@@ -1131,9 +1131,10 @@ static gchar *strv_uris_transform_to_data(SpiceGtkSessionPrivate *s,
     /* if there's version mismatch between spice-client-gtk and spice-client-glib,
      * "webdav-server" property might not be present, so phodav must be initialized to NULL */
     PhodavServer *phodav = NULL;
-    PhodavVirtualDir *root;
+    g_autoptr(PhodavVirtualDir) root = NULL;
 
-    gchar **uri_ptr, *path, **paths, *data;
+    gchar **uri_ptr, *path, *data;
+    g_autofree gchar **paths = NULL;
     guint n;
 
     *size_out = 0;
@@ -1179,9 +1180,7 @@ static gchar *strv_uris_transform_to_data(SpiceGtkSessionPrivate *s,
         n++;
     }
 
-    g_object_unref(root);
     data = strv_concat(paths, size_out);
-    g_free(paths);
 
     return data;
 }
