@@ -1538,6 +1538,10 @@ static void set_egl_enabled(SpiceDisplay *display, bool enabled)
         spice_egl_resize_display(display, d->ww * scale_factor, d->wh * scale_factor);
     }
 
+    /* Do not let a GL frame waiting to be presented land over 2D content */
+    if (!enabled)
+        spice_egl_cancel_present(display);
+
     d->egl.enabled = enabled;
 }
 #endif
@@ -3672,7 +3676,8 @@ GdkPixbuf *spice_display_get_pixbuf(SpiceDisplay *display)
         GdkPixbuf *tmp;
 
         data = g_malloc0(d->area.width * d->area.height * 4);
-        glReadBuffer(GL_FRONT);
+        /* A drawn frame may still be waiting for its swap */
+        glReadBuffer(d->egl.present_pending ? GL_BACK : GL_FRONT);
         glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
         glReadPixels(0, 0, d->area.width, d->area.height,
                      GL_RGBA, GL_UNSIGNED_BYTE, data);

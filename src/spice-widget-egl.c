@@ -39,6 +39,10 @@
 /* Upper bound for waiting on the scanout blit, 1 second in nanoseconds */
 #define SPICE_EGL_FENCE_TIMEOUT_NS (G_GUINT64_CONSTANT(1000000000))
 
+/* How long before the expected vblank the swap is issued, at most; it is
+ * also capped at half the refresh period */
+#define SPICE_EGL_PRESENT_GUARD_US (G_GINT64_CONSTANT(4000))
+
 #define VERTS_ARRAY_SIZE (sizeof(GLfloat) * 4 * 4)
 #define TEX_ARRAY_SIZE (sizeof(GLfloat) * 4 * 2)
 
@@ -438,6 +442,8 @@ void spice_egl_unrealize_display(SpiceDisplay *display)
 
     DISPLAY_DEBUG(display, "egl unrealize %p", d->egl.surface);
 
+    spice_egl_cancel_present(display);
+
     if (!gl_make_current(display, NULL))
         return;
 
@@ -710,17 +716,108 @@ void spice_egl_wait_draw_complete(SpiceDisplay *display)
     glDeleteSync(fence);
 }
 
+static void spice_egl_swap_now(SpiceDisplay *display)
+{
+    SpiceDisplayPrivate *d = display->priv;
+
+    d->egl.present_pending = FALSE;
+
+    /* May run from a timer, when the context is no longer current */
+    if (!gl_make_current(display, NULL))
+        return;
+
+    eglSwapBuffers(d->egl.display, d->egl.surface);
+
+    /* An approximation of the vblank phase, but with a vsynced swap it is
+     * close enough to schedule the next one */
+    d->egl.last_present = g_get_monotonic_time();
+}
+
+static gint64 spice_egl_refresh_period(SpiceDisplay *display)
+{
+    GdkWindow *window;
+    GdkMonitor *monitor;
+    int rate;
+
+    window = gtk_widget_get_window(GTK_WIDGET(display));
+    if (window == NULL)
+        return 0;
+
+    monitor = gdk_display_get_monitor_at_window(gdk_window_get_display(window),
+                                                window);
+    rate = monitor != NULL ? gdk_monitor_get_refresh_rate(monitor) : 0;
+    if (rate <= 0)
+        return 0;
+
+    /* milli-Hz to microseconds */
+    return G_USEC_PER_SEC * G_GINT64_CONSTANT(1000) / rate;
+}
+
+static gboolean spice_egl_present_timer(gpointer data)
+{
+    SpiceDisplay *display = SPICE_DISPLAY(data);
+
+    display->priv->egl.present_timer_id = 0;
+    if (display->priv->egl.present_pending)
+        spice_egl_swap_now(display);
+
+    return G_SOURCE_REMOVE;
+}
+
+/* The swap waits for a vblank on the main loop, which also stalls the display
+ * channel. Issue it shortly before the next vblank is due instead of as soon
+ * as the frame is drawn, using the previous swap as the phase reference, so
+ * that the wait shrinks to the guard interval. */
 G_GNUC_INTERNAL
 void spice_egl_present_display(SpiceDisplay *display)
 {
-#ifdef GDK_WINDOWING_X11
     SpiceDisplayPrivate *d = display->priv;
+    gint64 period, guard, next, due, now;
 
     /* gtk+ does the swap with gtkglarea */
-    if (GDK_IS_X11_DISPLAY(gdk_display_get_default())) {
-        eglSwapBuffers(d->egl.display, d->egl.surface);
-    }
+#ifdef GDK_WINDOWING_X11
+    if (!GDK_IS_X11_DISPLAY(gdk_display_get_default()))
+        return;
+#else
+    return;
 #endif
+
+    d->egl.present_pending = TRUE;
+    if (d->egl.present_timer_id != 0)
+        return;
+
+    period = spice_egl_refresh_period(display);
+    if (period <= 0 || d->egl.last_present == 0) {
+        spice_egl_swap_now(display);
+        return;
+    }
+
+    /* Aim for the first expected vblank that is still ahead, even if frames
+     * stopped arriving for a while */
+    now = g_get_monotonic_time();
+    next = d->egl.last_present + period;
+    if (next <= now)
+        next += ((now - next) / period + 1) * period;
+
+    guard = MIN(period / 2, SPICE_EGL_PRESENT_GUARD_US);
+    due = next - guard;
+    if (due <= now) {
+        spice_egl_swap_now(display);
+        return;
+    }
+
+    d->egl.present_timer_id = g_timeout_add((due - now) / 1000,
+                                            spice_egl_present_timer, display);
+}
+
+G_GNUC_INTERNAL
+void spice_egl_cancel_present(SpiceDisplay *display)
+{
+    SpiceDisplayPrivate *d = display->priv;
+
+    d->egl.present_pending = FALSE;
+    d->egl.last_present = 0;
+    g_clear_handle_id(&d->egl.present_timer_id, g_source_remove);
 }
 
 G_GNUC_INTERNAL
