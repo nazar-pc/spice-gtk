@@ -36,6 +36,9 @@
 #include <gdk/gdkwin32.h>
 #endif
 
+/* Upper bound for waiting on the scanout blit, 1 second in nanoseconds */
+#define SPICE_EGL_FENCE_TIMEOUT_NS (G_GUINT64_CONSTANT(1000000000))
+
 #define VERTS_ARRAY_SIZE (sizeof(GLfloat) * 4 * 4)
 #define TEX_ARRAY_SIZE (sizeof(GLfloat) * 4 * 2)
 
@@ -599,7 +602,7 @@ static void spice_egl_set_filter_for_scale(double s)
 }
 
 G_GNUC_INTERNAL
-void spice_egl_update_display(SpiceDisplay *display)
+gboolean spice_egl_draw_display(SpiceDisplay *display)
 {
     SpiceDisplayPrivate *d = display->priv;
     double s;
@@ -607,9 +610,9 @@ void spice_egl_update_display(SpiceDisplay *display)
     gdouble tx, ty, tw, th;
     int prog;
 
-    g_return_if_fail(d->ready);
+    g_return_val_if_fail(d->ready, FALSE);
     if (!gl_make_current(display, NULL))
-        return;
+        return FALSE;
 
     spice_egl_prepare_default_framebuffer();
 
@@ -678,14 +681,53 @@ void spice_egl_update_display(SpiceDisplay *display)
                              0, 0, 1, 1);
     }
 
+    glUseProgram(prog);
+
+    return TRUE;
+}
+
+/* Wait until the GPU has finished reading the guest scanout, so that the
+ * buffer can be handed back to the guest. The context must be current, as it
+ * is right after spice_egl_draw_display(). */
+G_GNUC_INTERNAL
+void spice_egl_wait_draw_complete(SpiceDisplay *display)
+{
+    GLsync fence;
+
+    if (epoxy_gl_version() < 32 && !epoxy_has_gl_extension("GL_ARB_sync")) {
+        glFinish();
+        return;
+    }
+
+    fence = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+    if (fence == NULL) {
+        glFinish();
+        return;
+    }
+
+    glClientWaitSync(fence, GL_SYNC_FLUSH_COMMANDS_BIT,
+                     SPICE_EGL_FENCE_TIMEOUT_NS);
+    glDeleteSync(fence);
+}
+
+G_GNUC_INTERNAL
+void spice_egl_present_display(SpiceDisplay *display)
+{
 #ifdef GDK_WINDOWING_X11
+    SpiceDisplayPrivate *d = display->priv;
+
+    /* gtk+ does the swap with gtkglarea */
     if (GDK_IS_X11_DISPLAY(gdk_display_get_default())) {
-        /* gtk+ does the swap with gtkglarea */
         eglSwapBuffers(d->egl.display, d->egl.surface);
     }
 #endif
+}
 
-    glUseProgram(prog);
+G_GNUC_INTERNAL
+void spice_egl_update_display(SpiceDisplay *display)
+{
+    if (spice_egl_draw_display(display))
+        spice_egl_present_display(display);
 }
 
 G_GNUC_INTERNAL

@@ -3423,8 +3423,13 @@ static void gl_draw(SpiceDisplay *display,
     if (gtk_stack_get_visible_child(d->stack) == gl) {
         gtk_gl_area_queue_render(GTK_GL_AREA(gl));
         d->egl.call_draw_done = TRUE;
+    } else if (spice_egl_draw_display(display)) {
+        /* The guest only needs the GPU to be done with its buffer, not for
+         * the frame to be on screen */
+        spice_egl_wait_draw_complete(display);
+        spice_display_channel_gl_draw_done(d->display);
+        spice_egl_present_display(display);
     } else {
-        spice_egl_update_display(display);
         spice_display_channel_gl_draw_done(d->display);
     }
 }
